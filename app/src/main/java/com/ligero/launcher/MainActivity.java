@@ -20,6 +20,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.widget.Toast;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
@@ -42,12 +43,13 @@ import java.util.Set;
 /** Launcher minimo: solo pantalla de inicio, sin nombres, con paquetes de iconos. */
 public class MainActivity extends Activity {
     static final int COLS = 4, ROWS = 6;
-    static final String PREFS = "cfg", KEY_PACK = "pack";
+    static final String PREFS = "cfg", KEY_PACK = "pack", KEY_HIDDEN = "hidden";
 
     static class App { ComponentName cn; String label; Bitmap icon; }
     static class Pack { String pkg; Resources res; Map<String, String> map = new HashMap<>(); }
 
     final List<App> apps = new ArrayList<>();
+    final List<App> hiddenApps = new ArrayList<>();
     final Handler ui = new Handler(Looper.getMainLooper());
     Pager pager;
     LinearLayout row;
@@ -114,12 +116,16 @@ public class MainActivity extends Activity {
             Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
             List<ResolveInfo> list = pm.queryIntentActivities(q, 0);
             Pack pack = loadPack(pm, getSharedPreferences(PREFS, 0).getString(KEY_PACK, null));
+            Set<String> hidden = new HashSet<>(getSharedPreferences(PREFS, 0)
+                    .getStringSet(KEY_HIDDEN, new HashSet<String>()));
             List<App> out = new ArrayList<>();
+            final List<App> hid = new ArrayList<>();
             for (ResolveInfo ri : list) {
                 if (ri.activityInfo.packageName.equals(getPackageName())) continue;
                 App a = new App();
                 a.cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
                 a.label = String.valueOf(ri.loadLabel(pm));
+                if (hidden.contains(a.cn.flattenToString())) { hid.add(a); continue; }
                 Drawable d = null;
                 if (pack != null) {
                     String n = pack.map.get(a.cn.flattenToString());
@@ -138,6 +144,8 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 apps.clear();
                 apps.addAll(out);
+                hiddenApps.clear();
+                hiddenApps.addAll(hid);
                 loading = false;
                 rebuild();
             });
@@ -224,7 +232,7 @@ public class MainActivity extends Activity {
             GridLayout g = new GridLayout(this);
             g.setColumnCount(COLS);
             g.setRowCount(ROWS);
-            g.setOnLongClickListener(v -> { pickPack(); return true; });
+            g.setOnLongClickListener(v -> { bgMenu(); return true; });
             for (int i = p * per; i < Math.min(apps.size(), (p + 1) * per); i++) {
                 final App a = apps.get(i);
                 ImageView iv = new ImageView(this);
@@ -232,7 +240,7 @@ public class MainActivity extends Activity {
                 iv.setImageBitmap(a.icon);
                 iv.setContentDescription(a.label);
                 iv.setOnClickListener(v -> launch(a));
-                iv.setOnLongClickListener(v -> { appInfo(a); return true; });
+                iv.setOnLongClickListener(v -> { appMenu(a); return true; });
                 GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
                 lp.width = cw;
                 lp.height = ch;
@@ -242,6 +250,43 @@ public class MainActivity extends Activity {
         }
         pager.scrollTo(Math.min(pager.getScrollX(), (pages - 1) * pageW), 0);
         pager.updateDots();
+    }
+
+    void setHidden(App a, boolean hide) {
+        SharedPreferences sp = getSharedPreferences(PREFS, 0);
+        Set<String> set = new HashSet<>(sp.getStringSet(KEY_HIDDEN, new HashSet<String>()));
+        if (hide) set.add(a.cn.flattenToString()); else set.remove(a.cn.flattenToString());
+        sp.edit().putStringSet(KEY_HIDDEN, set).apply();
+        dirty = true;
+        load();
+    }
+
+    void appMenu(final App a) {
+        new AlertDialog.Builder(this)
+                .setItems(new String[]{"Ocultar", "Info de la app"}, (d, w) -> {
+                    if (w == 0) setHidden(a, true); else appInfo(a);
+                }).show();
+    }
+
+    void bgMenu() {
+        new AlertDialog.Builder(this)
+                .setItems(new String[]{"Paquete de iconos", "Apps ocultas"}, (d, w) -> {
+                    if (w == 0) pickPack(); else showHidden();
+                }).show();
+    }
+
+    void showHidden() {
+        if (hiddenApps.isEmpty()) {
+            Toast.makeText(this, "No hay apps ocultas", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final List<App> snap = new ArrayList<>(hiddenApps);
+        String[] names = new String[snap.size()];
+        for (int i = 0; i < names.length; i++) names[i] = snap.get(i).label;
+        new AlertDialog.Builder(this)
+                .setTitle("Toca una app para mostrarla")
+                .setItems(names, (d, w) -> setHidden(snap.get(w), false))
+                .show();
     }
 
     void launch(App a) {
